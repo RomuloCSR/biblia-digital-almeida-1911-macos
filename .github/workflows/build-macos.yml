@@ -27,6 +27,15 @@ on:
 permissions:
   contents: write
 
+# O que: só um workflow por tag de cada vez; o segundo espera o primeiro
+# terminar (não cancela).
+# Por que: dois cliques em "Run workflow" quase juntos podiam conferir a
+# tag antes de qualquer um criá-la e os dois publicavam. Agora o segundo
+# espera e depois para na conferência de "tag já existe" (28/11/2026).
+concurrency:
+  group: release-${{ github.event_name == 'workflow_dispatch' && inputs.tag || github.ref_name }}
+  cancel-in-progress: false
+
 jobs:
   build-macos:
     runs-on: macos-latest
@@ -56,10 +65,28 @@ jobs:
             echo "ERRO: tag '$TAG' fora do formato v<versão>-macos (ex.: v1.3-macos)."
             exit 1
           fi
-          if [ "$GITHUB_EVENT_NAME" = "workflow_dispatch" ] \
-             && git ls-remote --exit-code --tags origin "refs/tags/$TAG" > /dev/null; then
-            echo "ERRO: a tag $TAG já existe. Use uma versão nova (ex.: v1.4-macos)."
-            exit 1
+          # O que: no clique manual, confere se a tag já existe no GitHub.
+          # Por que: código 0 = existe (para, não troca a release publicada);
+          # código 2 = não existe (segue); qualquer outro código = falha de
+          # rede ou de acesso, e aí também para, em vez de supor que a tag
+          # não existe (28/11/2026).
+          if [ "$GITHUB_EVENT_NAME" = "workflow_dispatch" ]; then
+            RC=0
+            git ls-remote --exit-code --tags origin "refs/tags/$TAG" > /dev/null || RC=$?
+            case "$RC" in
+              0)
+                echo "ERRO: a tag $TAG já existe. Use uma versão nova (ex.: v1.4-macos)."
+                exit 1
+                ;;
+              2)
+                echo "Tag $TAG ainda não existe: pode publicar."
+                ;;
+              *)
+                echo "ERRO: não foi possível consultar as tags no GitHub (git ls-remote saiu com código $RC)."
+                echo "Nada foi publicado. Tente rodar o workflow de novo em alguns minutos."
+                exit 1
+                ;;
+            esac
           fi
           VERSAO="${TAG%-macos}"
           echo "tag=$TAG" >> "$GITHUB_OUTPUT"
@@ -97,22 +124,25 @@ jobs:
       # commit compilado, e a marca como a mais recente.
       # Por que: o instalador baixa de releases/latest. Se já houver uma
       # release com essa tag, a action atualiza a mesma (não duplica).
+      # overwrite_files: false = se o ZIP já estiver na release, ele NÃO é
+      # trocado (a action só avisa e pula o envio) (28/11/2026).
       - name: Publicar Release no GitHub
         uses: softprops/action-gh-release@v2
         with:
           tag_name: ${{ steps.versao.outputs.tag }}
           target_commitish: ${{ github.sha }}
           make_latest: true
+          overwrite_files: false
           name: ${{ steps.versao.outputs.nome }}
           body: |
             Bíblia Digital Almeida ARC-1911 para macOS (Intel e Apple Silicon M1/M2/M3/M4), 100% offline.
 
-            Novidades da versão 1.3:
+            Novidades desta versão:
             - Funciona no macOS 11 Big Sur ou mais novo, em Macs Intel e Apple Silicon.
             - Instalador mais seguro: se o download falhar, a versão antiga é mantida.
             - Passos atualizados para abrir o programa na primeira vez.
 
-            Continua com tudo da versão 1.2:
+            Continua com tudo das versões anteriores:
             - Novo kernel da Bíblia: o mesmo texto, cerca de 12 vezes mais rápido.
             - Ortografia atualizada para o Português do Brasil, sem mudar o sentido do texto.
             - 1.158 nomes próprios revisados.
